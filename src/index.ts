@@ -120,7 +120,7 @@ browser.post('/', bodyLimit({ maxSize: 4 * 1024 }), async c => {
   const form = await c.req.parseBody()
   const action = typeof form.action === 'string' ? form.action : ''
   const value = action === 'password' ? form.password : action === 'send_code' ? '' : form.code
-  if (!['password', 'otp', 'two_factor', 'send_code'].includes(action) ||
+  if (!['password', 'otp', 'two_factor', 'send_code', 'select_account'].includes(action) ||
       typeof value !== 'string' || (action !== 'send_code' && !value) || value.length > 1024)
     return c.text(setupFailureText(setupLanguage(c.req.raw), 'step'), 400)
   const view = await inbox(c.env).advanceBrowserSetup(token, action, value)

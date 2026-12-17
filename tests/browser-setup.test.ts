@@ -187,3 +187,130 @@ test('admin reset clears pairing without issuing a link', async t => {
   assert.equal((await reset('MCP_ADMIN_TOKEN-test')).status, 204)
   assert.equal((await fetch(link.url)).status, 410)
 })
+
+test('browser setup completes account selection when one contact maps to multiple Muse accounts', async t => {
+  const calls: string[] = []
+  const worker = await startWorker(async request => {
+    const path = new URL(request.url).pathname
+    calls.push(path)
+    const body = request.method === 'POST' ? await request.json() as Record<string, unknown> : {}
+    if (path === '/api/auth/native/restart') return WorkerResponse.json({
+      csrf_token: 'csrf', flow_state: 'started',
+      password_encryption: { key_id: 1, public_key: 'A'.repeat(64) },
+    }, { status: 201 })
+    if (path === '/api/auth/native/send-otp') return WorkerResponse.json({
+      csrf_token: 'csrf-otp', registration_state: 'otp_sent', password_login_available: false,
+    })
+    if (path === '/api/auth/native/confirm-otp') {
+      assert.equal(body.otp_code, '123456')
+      return WorkerResponse.json({
+        csrf_token: 'csrf-accounts', registration_state: 'account_selection_required',
+        accounts: [
+          { id: 'internal', account_id: '111', email: 'shared@example.com',
+            profiles: [{ name: 'First Account' }] },
+          { account_id: 222, email: 'shared@example.com',
+            profiles: [{ name: 'Second Account' }] },
+          { account_id: '333444', email: 'shared@example.com' },
+          { account_id: '555666', email: 'shared@example.com' },
+        ],
+      })
+    }
+    if (path === '/api/auth/native/select-account') {
+      assert.deepEqual(body, { account_id: '111' })
+      return WorkerResponse.json({ auth_meta_session: { frl_access_token: 'frl' } })
+    }
+    if (path === '/hatch/login') {
+      assert.equal(body.frl_access_token, 'frl')
+      return WorkerResponse.json({ access_token: 'user-session', abra_user_id: '123' })
+    }
+    if (path === '/hatch/device_token/mint') {
+      return WorkerResponse.json({ payload: { access_token: 'device-access', refresh_token: 'device-refresh' } })
+    }
+    if (path === '/device_token/refresh') return WorkerResponse.json({ access_token: 'verified-access', refresh_token: 'verified-refresh' })
+    return new WorkerResponse(null, { status: 404 })
+  }, { MUSE_NODE_ID: undefined, MUSE_REFRESH_TOKEN: undefined })
+  t.after(() => worker.close())
+  const admin = await connect(new URL('/mcp', worker.url), 'MCP_ADMIN_TOKEN-test')
+  t.after(() => admin.close())
+  const issued = await admin.callTool({ name: 'create_browser_setup_link', arguments: { sessionId: 'same-chat' } })
+  assert.ok(issued.structuredContent, JSON.stringify(issued))
+  const url = new URL(String((issued.structuredContent as Record<string, unknown>).url))
+  url.searchParams.set('lang', 'ja')
+  const submit = (target: URL, body: URLSearchParams, cookie?: string) => fetch(target, {
+    method: 'POST', redirect: 'manual',
+    headers: { Origin: worker.url.origin, 'Content-Type': 'application/x-www-form-urlencoded', ...(cookie ? { Cookie: cookie } : {}) },
+    body,
+  })
+  const started = await submit(url, new URLSearchParams({ contact: '+819012345678', region: 'JP' }))
+  assert.equal(started.status, 303)
+  const cookie = started.headers.get('Set-Cookie')!.split(';')[0]
+  const form = new URL('/v1/setup/browser?lang=ja', worker.url)
+  const otp = await submit(form, new URLSearchParams({ action: 'otp', code: '123456' }), cookie)
+  assert.equal(otp.status, 303)
+  const selection = await (await fetch(form, { headers: { Cookie: cookie } })).text()
+  assert.match(selection, /接続する Muse アカウントを選んでください/)
+  assert.match(selection, /First Account/)
+  assert.match(selection, /Second Account/)
+  // Accounts with no name at all still get distinct visible labels.
+  assert.match(selection, /shared@example\.com \(…3444\)/)
+  assert.match(selection, /shared@example\.com \(…5666\)/)
+  const labels = [...selection.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(match => match[1])
+  assert.equal(new Set(labels).size, labels.length)
+  const rejected = await submit(form, new URLSearchParams({ action: 'select_account', code: '999' }), cookie)
+  assert.equal(rejected.status, 303)
+  assert.equal(calls.filter(path => path === '/api/auth/native/select-account').length, 0)
+  const selected = await submit(form, new URLSearchParams({ action: 'select_account', code: '111' }), cookie)
+  assert.equal(selected.status, 303)
+  assert.equal(calls.filter(path => path === '/api/auth/native/select-account').length, 1)
+  const done = await (await fetch(form, { headers: { Cookie: cookie } })).text()
+  assert.match(done, /完了|Complete/)
+  assert.doesNotMatch(done, /device-refresh|verified-refresh/)
+  assert.equal(((await admin.callTool({ name: 'get_setup_status' })).structuredContent as Record<string, unknown>).deviceConfigured, true)
+})
+
+test('account selection without usable accounts asks for a manual check', async t => {
+  for (const accounts of [[], [{ name: 'No usable ID' }]]) {
+    const calls: string[] = []
+    const worker = await startWorker(async request => {
+      const path = new URL(request.url).pathname
+      calls.push(path)
+      if (request.method === 'POST') await request.json().catch(() => ({}))
+      if (path === '/api/auth/native/restart') return WorkerResponse.json({
+        csrf_token: 'csrf', flow_state: 'started',
+        password_encryption: { key_id: 1, public_key: 'A'.repeat(64) },
+      }, { status: 201 })
+      if (path === '/api/auth/native/send-otp') return WorkerResponse.json({
+        csrf_token: 'csrf-otp', registration_state: 'otp_sent', password_login_available: false,
+      })
+      if (path === '/api/auth/native/confirm-otp') return WorkerResponse.json({
+        csrf_token: 'csrf-accounts', registration_state: 'account_selection_required', accounts,
+      })
+      if (path === '/device_token/refresh') return WorkerResponse.json({ access_token: 'verified' })
+      return new WorkerResponse(null, { status: 404 })
+    }, { MUSE_NODE_ID: undefined, MUSE_REFRESH_TOKEN: undefined })
+    const admin = await connect(new URL('/mcp', worker.url), 'MCP_ADMIN_TOKEN-test')
+    try {
+      const issued = await admin.callTool({ name: 'create_browser_setup_link', arguments: { sessionId: 'same-chat' } })
+      const url = new URL(String((issued.structuredContent as Record<string, unknown>).url))
+      url.searchParams.set('lang', 'ja')
+      const submit = (target: URL, body: URLSearchParams, cookie?: string) => fetch(target, {
+        method: 'POST', redirect: 'manual',
+        headers: { Origin: worker.url.origin, 'Content-Type': 'application/x-www-form-urlencoded',
+          ...(cookie ? { Cookie: cookie } : {}) },
+        body,
+      })
+      const started = await submit(url, new URLSearchParams({ contact: '+819012345678', region: 'JP' }))
+      const cookie = started.headers.get('Set-Cookie')!.split(';')[0]
+      const form = new URL('/v1/setup/browser?lang=ja', worker.url)
+      const otp = await submit(form, new URLSearchParams({ action: 'otp', code: '123456' }), cookie)
+      assert.equal(otp.status, 303)
+      const page = await (await fetch(form, { headers: { Cookie: cookie } })).text()
+      assert.match(page, /追加の本人確認を完了してから/)
+      assert.doesNotMatch(page, /接続または認証を完了できませんでした/)
+      assert.equal(calls.filter(path => path === '/api/auth/native/select-account').length, 0)
+    } finally {
+      await admin.close()
+      await worker.close()
+    }
+  }
+})

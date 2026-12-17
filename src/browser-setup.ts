@@ -24,7 +24,8 @@ export type BrowserSetupSession = {
   methods?: { id: string; type: string }[]
   selectedMethod?: string
   passwordAvailable?: boolean
-  stage: 'contact' | 'otp' | 'password' | 'two_factor' | 'done' | 'error'
+  stage: 'contact' | 'otp' | 'password' | 'two_factor' | 'account_selection' | 'done' | 'error'
+  accounts?: { id: string; label: string }[]
   error?: BrowserSetupIssue
 }
 
@@ -139,8 +140,40 @@ export async function encryptWebPassword(password: string, keyId: number, public
   }
 }
 
+function profileName(item: Json): string | undefined {
+  const profiles = Array.isArray(item.profiles) ? item.profiles : [item.profiles]
+  for (const profile of profiles) {
+    if (!profile || typeof profile !== 'object' || Array.isArray(profile)) continue
+    const fields = profile as Json
+    const name = ['name', 'display_name', 'username'].map(field => string(fields[field])).find(Boolean)
+    if (name) return name
+  }
+  return undefined
+}
+
+function distinctAccountLabels(accounts: { id: string; label: string }[]) {
+  const counts = new Map<string, number>()
+  for (const account of accounts) counts.set(account.label, (counts.get(account.label) ?? 0) + 1)
+  return accounts.map(account => {
+    if (counts.get(account.label) === 1) return account
+    // Widen the ID suffix until this label differs from every other
+    // account that started with the same label.
+    for (let length = 4; ; length += 2) {
+      const suffix = account.id.slice(-length)
+      const label = `${account.label} (…${suffix})`
+      const collides = accounts.some(other => other !== account && other.label === account.label &&
+        `${other.label} (…${other.id.slice(-length)})` === label)
+      if (!collides || length >= account.id.length) return { ...account, label }
+    }
+  })
+}
+
 async function acceptCredentials(session: BrowserSetupSession, data: Json, sdkToken: string, request: Request) {
-  if (data.checkpoint_required || data.checkpoint_url || data.reactivation_required || data.account_selection_required) {
+  const hasAccounts = Array.isArray(data.accounts) && data.accounts.length > 0
+  const selectionRequired = Boolean(data.account_selection_required) ||
+    data.registration_state === 'account_selection_required'
+  if (data.checkpoint_required || data.checkpoint_url || data.reactivation_required ||
+      (selectionRequired && !hasAccounts)) {
     session.stage = 'error'
     session.error = { kind: 'manual_check' }
     return { session }
@@ -163,6 +196,31 @@ async function acceptCredentials(session: BrowserSetupSession, data: Json, sdkTo
   }
   const meta = data.auth_meta_session ? object(data.auth_meta_session) : null
   const frl = meta && string(meta.frl_access_token)
+  if (!frl && hasAccounts) {
+    const idFields = ['account_id', 'id', 'abra_user_id', 'fbid', 'user_id']
+    const labelFields = ['name', 'display_name', 'username', 'email', 'contact_point']
+    const parsed = (data.accounts as unknown[]).flatMap(entry => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
+      const item = entry as Json
+      const idField = idFields.find(field => string(item[field]) || typeof item[field] === 'number')
+      if (!idField) return []
+      const labelField = labelFields.find(field => string(item[field]))
+      const label = string(item.name) ?? string(item.display_name) ?? profileName(item) ??
+        (labelField ? String(item[labelField]) : String(item[idField]))
+      return [{ id: String(item[idField]), label }]
+    })
+    if (parsed.length) {
+      session.accounts = distinctAccountLabels(parsed)
+      session.stage = 'account_selection'
+      session.error = undefined
+      return { session }
+    }
+    if (selectionRequired) {
+      session.stage = 'error'
+      session.error = { kind: 'manual_check' }
+      return { session }
+    }
+  }
   if (!frl) throw new Error('Muse login did not return a session')
   const exchanged = await postHatch('/hatch/login', { frl_access_token: frl }, frl, request)
   const access = string(exchanged.access_token)
@@ -220,6 +278,9 @@ export async function advanceWebLogin(session: BrowserSetupSession, action: stri
     }, request)
   } else if (action === 'otp' && session.stage === 'otp') {
     response = await postWeb(session, '/api/auth/native/confirm-otp', { otp_code: value, return_to: '/' }, request)
+  } else if (action === 'select_account' && session.stage === 'account_selection' &&
+      session.accounts?.some(account => account.id === value)) {
+    response = await postWeb(session, '/api/auth/native/select-account', { account_id: value }, request)
   } else if (action === 'two_factor' && session.stage === 'two_factor' && session.selectedMethod) {
     response = await postWeb(session, '/api/auth/native/two-factor', {
       code: value, method_id: session.selectedMethod, remember_device: false,

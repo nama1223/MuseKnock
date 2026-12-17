@@ -1,7 +1,7 @@
 import type { BrowserSetupIssue, BrowserSetupSession } from './browser-setup.ts'
 
 export type BrowserSetupView = Pick<BrowserSetupSession,
-  'stage' | 'error' | 'notice' | 'passwordAvailable' | 'methods' | 'selectedMethod' | 'nodeId' | 'expiresAt'>
+  'stage' | 'error' | 'notice' | 'passwordAvailable' | 'methods' | 'selectedMethod' | 'accounts' | 'nodeId' | 'expiresAt'>
 export type SetupLanguage = 'en' | 'ja' | 'zh-CN'
 
 const copy = {
@@ -12,6 +12,7 @@ const copy = {
     contactButton: 'Continue with Muse', codeLabel: 'Verification code', codeButton: 'Verify code',
     passwordLabel: 'Muse password', passwordButton: 'Continue with password',
     smsHint: 'Enter the code sent by SMS.', twoFactorHint: 'Enter your Muse two-factor code.',
+    accountHint: 'Choose the Muse account to connect.',
     twoFactorButton: 'Verify and connect', resend: 'Send or resend SMS',
     pending: 'A completion message is on its way to your side chat.',
     chatFailed: 'We could not add the side chat automatically. Register it in Muse.',
@@ -33,6 +34,7 @@ const copy = {
     contactButton: 'Muse で続ける', codeLabel: '確認コード', codeButton: 'コードを確認',
     passwordLabel: 'Muse のパスワード', passwordButton: 'パスワードで続ける',
     smsHint: 'SMS で届いたコードを入力してください。', twoFactorHint: 'Muse の二段階認証コードを入力してください。',
+    accountHint: '接続する Muse アカウントを選んでください。',
     twoFactorButton: '認証して接続', resend: 'SMS を送信・再送',
     pending: 'サイドチャットへ完了通知を送信しています。',
     chatFailed: '通知先の自動登録ができませんでした。Muse でサイドチャットを登録してください。',
@@ -54,6 +56,7 @@ const copy = {
     contactButton: '继续使用 Muse', codeLabel: '验证码', codeButton: '验证代码',
     passwordLabel: 'Muse 密码', passwordButton: '使用密码继续',
     smsHint: '请输入短信收到的验证码。', twoFactorHint: '请输入 Muse 的双重验证码。',
+    accountHint: '请选择要连接的 Muse 账户。',
     twoFactorButton: '验证并连接', resend: '发送或重发短信',
     pending: '完成通知正在发送到侧边聊天。',
     chatFailed: '无法自动添加侧边聊天。请在 Muse 中注册。',
@@ -142,6 +145,9 @@ export function browserSetupPage(view: BrowserSetupView, initial = false, lang: 
   } else if (view.stage === 'otp' || view.stage === 'password') {
     if (view.stage === 'otp') content += `<form method="post" action="${target}"><input type="hidden" name="action" value="otp"><label for="otp">${t.codeLabel}<input id="otp" name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="32"></label><button type="submit">${t.codeButton}</button></form>`
     if (view.passwordAvailable) content += `<form method="post" action="${target}"><input type="hidden" name="action" value="password"><label for="password">${t.passwordLabel}<input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024"></label><button type="submit">${t.passwordButton}</button></form>`
+  } else if (view.stage === 'account_selection') {
+    content = `<p class="hint">${t.accountHint}</p>` + (view.accounts ?? []).map(account =>
+      `<form method="post" action="${target}"><input type="hidden" name="action" value="select_account"><input type="hidden" name="code" value="${escape(account.id)}"><button type="submit">${escape(account.label)}</button></form>`).join('')
   } else if (view.stage === 'two_factor') {
     const method = view.methods?.find(item => item.id === view.selectedMethod) ?? view.methods?.[0]
     const sms = method?.type.toUpperCase() === 'SMS'
