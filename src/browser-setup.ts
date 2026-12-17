@@ -253,12 +253,14 @@ export async function beginWebLogin(session: BrowserSetupSession, contact: strin
   const fields: Json = { contact_point: contact }
   if (region) fields.region = region.toUpperCase()
   const sent = await postWeb(session, '/api/auth/native/send-otp', fields, request)
-  if (sent.registration_state === 'password_required' ||
-      (sent.registration_state === 'otp_sent' && sent.password_login_available !== false)) {
+  if (sent.registration_state === 'otp_sent') {
+    // A code was already sent to the contact; offer it first. The password
+    // form stays available below it when password login is allowed.
+    session.passwordAvailable = sent.password_login_available !== false
+    session.stage = 'otp'
+  } else if (sent.registration_state === 'password_required') {
     session.passwordAvailable = true
     session.stage = 'password'
-  } else if (sent.registration_state === 'otp_sent') {
-    session.stage = 'otp'
   } else {
     throw new Error('Unsupported Muse login state')
   }
@@ -269,7 +271,7 @@ export async function beginWebLogin(session: BrowserSetupSession, contact: strin
 export async function advanceWebLogin(session: BrowserSetupSession, action: string, value: string,
   sdkToken: string, request: Request = fetch): Promise<{ session: BrowserSetupSession; device?: MuseDevice }> {
   let response: Json
-  if (action === 'password' && session.stage === 'password' && session.passwordAvailable &&
+  if (action === 'password' && (session.stage === 'password' || session.stage === 'otp') && session.passwordAvailable &&
       session.keyId !== undefined && session.publicKey) {
     const password = await encryptWebPassword(value, session.keyId, session.publicKey)
     response = await postWeb(session, '/api/auth/native/confirm-password', {
