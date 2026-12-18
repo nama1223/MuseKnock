@@ -18,6 +18,14 @@ import { twilio } from './providers/twilio.ts'
 import { wecom } from './providers/wecom.ts'
 import { x } from './providers/x.ts'
 import { customWebhook, inbox, type WorkerEnv } from './webhook.ts'
+import {
+  bridgeHeaders,
+  bridgeIcon,
+  bridgeManifest,
+  bridgePage,
+  bridgeServiceWorker,
+  stripUsageFooter,
+} from './bridge-page.ts'
 
 export { Inbox } from './inbox.ts'
 
@@ -50,8 +58,23 @@ app.post(
   customWebhook,
 )
 
-// Voice-bridge verification route. Disabled (404) unless BRIDGE_TOKEN is set,
-// so deploying this code alone changes nothing for existing notifications.
+// Voice-bridge prototype 1 page. Public HTML with no secret in it; the ask
+// API below still requires BRIDGE_TOKEN. Kept under /bridge/ so it cannot
+// collide with the notification hook routes.
+for (const [path, body, type] of [
+  ['/bridge/', bridgePage, 'text/html; charset=utf-8'],
+  ['/bridge/manifest.webmanifest', bridgeManifest, 'application/manifest+json; charset=utf-8'],
+  ['/bridge/icon.svg', bridgeIcon, 'image/svg+xml'],
+  ['/bridge/sw.js', bridgeServiceWorker, 'text/javascript; charset=utf-8'],
+] as const) {
+  app.get(path, (c) => c.body(body, 200, { ...bridgeHeaders, 'Content-Type': type }))
+}
+app.get('/bridge', (c) => c.redirect('/bridge/', 302))
+
+// Voice-bridge ask route. Disabled (404) unless BRIDGE_TOKEN is set, so
+// deploying this code alone changes nothing for existing notifications.
+// When BRIDGE_SESSION_ID is set the destination chat is fixed server-side and
+// clients send only {message}; a client session_id that disagrees is rejected.
 app.post(
   '/v1/bridge/ask',
   bodyLimit({ maxSize: 32 * 1024 }),
@@ -65,14 +88,23 @@ app.post(
     const body = await c.req.json().catch(() => null)
     const input = z
       .object({
-        session_id: z.string().regex(sideChatId),
+        session_id: z.string().regex(sideChatId).optional(),
         message: z.string().trim().min(1).max(8_000),
       })
       .strict()
       .safeParse(body)
     if (!input.success) return c.text('Invalid bridge request.', 400)
-    const result = await inbox(c.env).bridgeAsk(input.data.session_id, input.data.message)
-    return c.json(result, result.outcome === 'sent' ? 200 : 502)
+    const fixed = c.env.BRIDGE_SESSION_ID
+    if (fixed && !sideChatId.test(fixed)) return c.text('Bridge session is misconfigured.', 503)
+    if (fixed && input.data.session_id && input.data.session_id !== fixed)
+      return c.text('Invalid bridge request.', 400)
+    const sessionId = fixed ?? input.data.session_id
+    if (!sessionId) return c.text('Invalid bridge request.', 400)
+    const result = await inbox(c.env).bridgeAsk(sessionId, input.data.message)
+    return c.json(
+      { ...result, reply: stripUsageFooter(result.reply) },
+      result.outcome === 'sent' ? 200 : 502,
+    )
   },
 )
 

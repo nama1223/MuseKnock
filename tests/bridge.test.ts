@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { TurnTracker } from '../src/link/turn.ts'
+import { stripUsageFooter } from '../src/bridge-page.ts'
 import { startWorker } from './worker.ts'
 
 const session = '123e4567-e89b-42d3-a456-426614174000'
@@ -94,4 +95,55 @@ test('bridge route is disabled without BRIDGE_TOKEN and authenticated with it', 
     (await post(enabled.url, 'BRIDGE_TOKEN-test', { ...body, extra: true })).status,
     400,
   )
+})
+
+test('usage footer is stripped from replies', () => {
+  assert.equal(stripUsageFooter('おう、聞こえてるぜ。\n[usage] tokens=123'), 'おう、聞こえてるぜ。')
+  assert.equal(stripUsageFooter('返事だ。\n\n[usage] x=1  '), '返事だ。')
+  assert.equal(stripUsageFooter('[usage] only'), '')
+  assert.equal(stripUsageFooter('途中の [usage] は残す\n次の行'), '途中の [usage] は残す\n次の行')
+  assert.equal(stripUsageFooter('フッターなし'), 'フッターなし')
+})
+
+test('bridge page and assets are served without a token', async (t) => {
+  const worker = await startWorker()
+  t.after(() => worker.close())
+  const page = await fetch(new URL('/bridge/', worker.url))
+  assert.equal(page.status, 200)
+  assert.match(page.headers.get('content-type') ?? '', /text\/html/)
+  assert.equal(page.headers.get('referrer-policy'), 'no-referrer')
+  const html = await page.text()
+  assert.match(html, /押して喋る/)
+  assert.match(html, /ja-JP/)
+  assert.doesNotMatch(html, /BRIDGE_TOKEN-test/)
+  for (const path of ['/bridge/manifest.webmanifest', '/bridge/icon.svg', '/bridge/sw.js']) {
+    assert.equal((await fetch(new URL(path, worker.url))).status, 200, path)
+  }
+  const redirect = await fetch(new URL('/bridge', worker.url), { redirect: 'manual' })
+  assert.equal(redirect.status, 302)
+})
+
+test('bridge session can be fixed server-side', async (t) => {
+  const post = (url: URL, body: unknown) =>
+    fetch(new URL('/v1/bridge/ask', url), {
+      method: 'POST',
+      headers: { Authorization: 'Bearer BRIDGE_TOKEN-test', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  const worker = await startWorker(undefined, {
+    BRIDGE_TOKEN: 'BRIDGE_TOKEN-test',
+    BRIDGE_SESSION_ID: session,
+  })
+  t.after(() => worker.close())
+  // Message-only passes validation and reaches the inbox (no device paired in
+  // the fixture, so the outcome is a 502 rather than a 400).
+  assert.equal((await post(worker.url, { message: 'おう' })).status, 502)
+  assert.equal((await post(worker.url, { session_id: session, message: 'おう' })).status, 502)
+  const other = '223e4567-e89b-42d3-a456-426614174000'
+  assert.equal((await post(worker.url, { session_id: other, message: 'おう' })).status, 400)
+
+  // Without a fixed session, session_id is still required.
+  const unfixed = await startWorker(undefined, { BRIDGE_TOKEN: 'BRIDGE_TOKEN-test' })
+  t.after(() => unfixed.close())
+  assert.equal((await post(unfixed.url, { message: 'おう' })).status, 400)
 })
