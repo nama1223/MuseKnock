@@ -11,7 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { fetch as localFetch, Response } from 'miniflare'
 import { z } from 'zod'
-import { sendOverLink } from '../src/link/chat.ts'
+import { askOverLink, sendOverLink } from '../src/link/chat.ts'
 import { connect } from './mcp-client.ts'
 import { openSettings } from './settings-client.ts'
 import { startWorker } from './worker.ts'
@@ -90,6 +90,35 @@ test(
           outcome,
           path,
         )
+      } finally {
+        if (socket.readyState < WebSocket.CLOSING) socket.close()
+      }
+    }
+    for (const [path, expected] of [
+      ['ask-reply', { outcome: 'sent', reply: 'おう、須戸。聞いてるぞ。', complete: true }],
+      ['ask-reply-row', { outcome: 'sent', reply: '行だけの返答だ。', complete: true }],
+      ['ask-missing', { outcome: 'side_chat_missing', reply: '', complete: false }],
+    ] as const) {
+      const socket = new WebSocket('ws://127.0.0.1:' + port + '/' + path)
+      await once(socket, 'open')
+      try {
+        const asked = await askOverLink(
+          socket,
+          'test-123abc',
+          'same-chat',
+          'ask-test',
+          AbortSignal.timeout(15_000),
+        )
+        assert.equal(asked.outcome, expected.outcome, path)
+        assert.equal(asked.reply, expected.reply, path)
+        assert.equal(asked.complete, expected.complete, path)
+        if (path === 'ask-reply')
+          assert.deepEqual(asked.eventTypes, {
+            'agent.status': 1,
+            'delta.text_append': 2,
+            'delta.message_done': 1,
+            'task.status': 1,
+          })
       } finally {
         if (socket.readyState < WebSocket.CLOSING) socket.close()
       }

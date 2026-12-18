@@ -124,7 +124,7 @@ test('registration checks later VM leases, but selection stays on the registered
       build.onLoad({ filter: /.*/, namespace: 'mock-side-chat-lookup' }, args => ({
         resolveDir: args.path,
         contents: `
-          export { sendSideChat } from './link/chat.ts'
+          export { askSideChat, sendSideChat } from './link/chat.ts'
           export async function sideChatExists(vm, session) {
             const url = new URL('https://vm.test/side-chat')
             url.search = new URLSearchParams({ vm: vm.vmId, session })

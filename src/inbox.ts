@@ -6,7 +6,7 @@ import type { BrowserSetupView } from './browser-setup-page.ts'
 import { createCircuitBreaker } from './circuit-breaker.ts'
 import { CredentialStore, CredentialStoreError } from './credential-store.ts'
 import { pollDiscord, type DiscordCheckpoint } from './discord.ts'
-import { sendSideChat, sideChatExists, type Vm } from './link/chat.ts'
+import { askSideChat, sendSideChat, sideChatExists, type AskResult, type Vm } from './link/chat.ts'
 import { getMuseVms, MuseCredentialRejected, refreshMuseDevice } from './muse-account.ts'
 import { bootstrapDevice, museDeviceSchema, pairingFingerprint, sideChatId, type MuseDevice, type MuseDeviceBindings } from './muse-device.ts'
 import { DeliveryQueue, type HookEvent } from './store.ts'
@@ -29,6 +29,7 @@ export class Inbox extends DurableObject<MuseBindings> {
   private readonly credentials: CredentialStore
   private credentialStorageReady = false
   private leaseLookup?: ReturnType<typeof getMuseVms>
+  private bridgeBusy = false
   private activePoll?: Promise<void>
   private credentialUpdates: Promise<void> = Promise.resolve()
   private browserUpdates: Promise<void> = Promise.resolve()
@@ -579,6 +580,33 @@ export class Inbox extends DurableObject<MuseBindings> {
 
   listSideChats() {
     return this.queue.listSideChats()
+  }
+
+  /**
+   * Voice-bridge verification: post to a dedicated side chat and wait for the
+   * reply text on the subscription. One at a time; never reposts to a second
+   * VM once a post may have landed.
+   */
+  async bridgeAsk(sessionId: string, message: string): Promise<AskResult & { error?: string }> {
+    const empty = { reply: '', complete: false, eventTypes: {} }
+    if (this.bridgeBusy) return { outcome: 'not_sent', ...empty, error: 'busy' }
+    const device = this.device
+    if (!device || !this.credentialStorageReady)
+      return { outcome: 'not_sent', ...empty, error: 'device_not_configured' }
+    this.bridgeBusy = true
+    try {
+      const leases = await this.resolveLeases(device)
+      let last: AskResult = { outcome: 'side_chat_missing', ...empty }
+      for (const vm of leases) {
+        last = await askSideChat(vm, device.nodeId, sessionId, message)
+        if (last.outcome !== 'side_chat_missing') return last
+      }
+      return last
+    } catch {
+      return { outcome: 'not_sent', ...empty, error: 'lease_unavailable' }
+    } finally {
+      this.bridgeBusy = false
+    }
   }
   private async verifySideChat(sessionId: string, vmId: string | null): Promise<{ vmId: string } | { error: string }> {
     const device = this.device

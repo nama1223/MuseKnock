@@ -50,6 +50,32 @@ app.post(
   customWebhook,
 )
 
+// Voice-bridge verification route. Disabled (404) unless BRIDGE_TOKEN is set,
+// so deploying this code alone changes nothing for existing notifications.
+app.post(
+  '/v1/bridge/ask',
+  bodyLimit({ maxSize: 32 * 1024 }),
+  checkTokenRoles,
+  async (c, next) => {
+    if (!c.env.BRIDGE_TOKEN) return c.text('Not found', 404)
+    return next()
+  },
+  bearerAuth<WorkerEnv>({ verifyToken: (token, c) => matches(token, c.env.BRIDGE_TOKEN) }),
+  async (c) => {
+    const body = await c.req.json().catch(() => null)
+    const input = z
+      .object({
+        session_id: z.string().regex(sideChatId),
+        message: z.string().trim().min(1).max(8_000),
+      })
+      .strict()
+      .safeParse(body)
+    if (!input.success) return c.text('Invalid bridge request.', 400)
+    const result = await inbox(c.env).bridgeAsk(input.data.session_id, input.data.message)
+    return c.json(result, result.outcome === 'sent' ? 200 : 502)
+  },
+)
+
 const pairingInput = museDeviceSchema.omit({ access: true }).extend({
   replaces: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 }).strict()

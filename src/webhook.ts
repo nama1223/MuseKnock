@@ -7,6 +7,7 @@ export type WorkerEnv = {
   Bindings: MuseBindings & {
     INBOX: DurableObjectNamespace<Inbox>
     HOOK_TOKEN?: string
+    BRIDGE_TOKEN?: string
     MCP_TOKEN?: string
     MCP_ADMIN_TOKEN: string
     MCP_RECOVERY_TOKEN?: string

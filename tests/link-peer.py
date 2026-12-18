@@ -55,7 +55,7 @@ async def verify(socket, events, lookups):
     check = await vm.next_frame()
     assert check.kind == "request" and check.value.path == "/chat/subscribe"
     session = json.loads(check.value.body)["session_id"]
-    status = 404 if session == "deleted-after-registration" or socket.request.path == "/deleted" else 200
+    status = 404 if session == "deleted-after-registration" or socket.request.path in ("/deleted", "/ask-missing") else 200
     if socket.request.path == "/lookup-busy":
         status = 503
     if socket.request.path == "/lookup-reset":
@@ -73,7 +73,9 @@ async def verify(socket, events, lookups):
         raise AssertionError("received an outgoing frame after a failed side chat lookup")
     assert session == "same-chat"
     frame = await vm.next_frame()
-    if not ended_lookup:
+    if socket.request.path.startswith("/ask-"):
+        pass  # subscription stays open; the post comes next
+    elif not ended_lookup:
         assert frame.kind == "reset" and frame.stream_id == check.stream_id
         assert frame.value.code == ResetCode.CANCELLED
         frame = await vm.next_frame()
@@ -95,6 +97,8 @@ async def verify(socket, events, lookups):
         notification = json.loads(event)
         assert notification.pop("id")
         assert notification == next(events)
+    elif socket.request.path.startswith("/ask-"):
+        assert message == "ask-test"
     else:
         assert message == "event" * 15_000
     assert payload == {
@@ -113,6 +117,39 @@ async def verify(socket, events, lookups):
         return
     if socket.request.path == "/late-lookup-reset":
         await vm.send_frame(ServiceFrame.reset(check.stream_id, Reset(code=ResetCode.TIMEOUT)))
+    if socket.request.path.startswith("/ask-"):
+        ack = json.dumps({"result": {"message_id": "u1", "session_id": session,
+                                      "is_thread": True}}).encode()
+        await vm.send_frame(ServiceFrame.response(frame.stream_id, ApplicationResponse(status=201, body=ack)))
+        await vm.send_frame(ServiceFrame.body_chunk(frame.stream_id, BodyChunk(data=b"", end_body=True)))
+        def chat_event(name, **payload):
+            return {"type": "event", "event": name,
+                    "payload": {"session_id": session, **payload}}
+        if socket.request.path == "/ask-reply":
+            lines = [
+                chat_event("agent.status", activity_code="thinking", parent_message_id="u1"),
+                chat_event("delta.text_append", message_id="a1", parent_message_id="u1", text="おう、"),
+                chat_event("delta.text_append", message_id="a1", parent_message_id="u1", text="須戸。"),
+                chat_event("delta.message_done", message_id="a1", parent_message_id="u1",
+                           display_text="おう、須戸。聞いてるぞ。"),
+                chat_event("task.status", status="completed", parent_message_id="u1"),
+            ]
+        else:  # /ask-reply-row: no deltas, final row only (side-chat shape)
+            lines = [
+                chat_event("message.assistant", id="assistant-msg-a1", parent_message_id="u1",
+                           display_text_ready=True, display_text="行だけの返答だ。"),
+                chat_event("agent.status", activity_code="idle", parent_message_id="u1"),
+            ]
+        ndjson = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines).encode()
+        # Split mid-line and mid-character boundaries are the decoder's problem.
+        cut = len(ndjson) // 2
+        await vm.send_frame(ServiceFrame.body_chunk(check.stream_id, BodyChunk(data=ndjson[:cut])))
+        await vm.send_frame(ServiceFrame.body_chunk(check.stream_id, BodyChunk(data=ndjson[cut:])))
+        try:
+            await socket.recv()
+        except ConnectionClosed:
+            return
+        return
     body = {
         "/malformed-ack": b"not json",
         "/empty-ack": b"",
@@ -147,7 +184,7 @@ async def main():
 
     async with serve(handle, "127.0.0.1", 0, compression=None) as server:
         print(server.sockets[0].getsockname()[1], flush=True)
-        for _ in range(31):
+        for _ in range(34):
             error = await finished.get()
             if error:
                 raise error
