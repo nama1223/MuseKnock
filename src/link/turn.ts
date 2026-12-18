@@ -128,6 +128,21 @@ export class TurnTracker {
     )
   }
 
+  /**
+   * A finished reply followed by quiet, regardless of agent busyness. The
+   * dedicated chat's agent may stay busy with background work (subagents,
+   * scheduled jobs) long after answering, so the voice bridge must not wait
+   * for idle once a complete reply has settled.
+   */
+  replySettled(now = Date.now()) {
+    return (
+      this.acknowledged &&
+      this.replies.size > 0 &&
+      [...this.replies.values()].every((reply) => reply.done && reply.text.trim()) &&
+      now - this.lastActivity >= REPLY_QUIET_MS
+    )
+  }
+
   /** The reply text so far, in arrival order. Empty until a reply carries text. */
   replyText() {
     return [...this.replies.values()]

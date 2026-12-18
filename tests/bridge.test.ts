@@ -147,3 +147,20 @@ test('bridge session can be fixed server-side', async (t) => {
   t.after(() => unfixed.close())
   assert.equal((await post(unfixed.url, { message: 'おう' })).status, 400)
 })
+
+test('a settled reply counts even while the agent stays busy', () => {
+  const tracker = new TurnTracker(session)
+  tracker.acknowledge({ result: { message_id: 'u1', session_id: session } })
+  tracker.feed(event('agent.status', { activity_code: 'thinking', parent_message_id: 'u1' }))
+  assert.equal(tracker.replySettled(Date.now() + 10_000), false)
+  tracker.feed(event('delta.message_done', {
+    message_id: 'a1',
+    parent_message_id: 'u1',
+    display_text: 'おう、聞こえてるぜ。',
+  }))
+  // Busy with background work: strict completion never fires, settled does
+  // after the quiet period.
+  assert.equal(tracker.complete(Date.now() + 10_000), false)
+  assert.equal(tracker.replySettled(), false)
+  assert.equal(tracker.replySettled(Date.now() + 3_001), true)
+})

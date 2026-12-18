@@ -204,16 +204,17 @@ export const bridgePage = `<!doctype html>
           setStatus('トークンが合わない。QRコードから開き直してくれ。', true);
           return;
         }
-        if (!response.ok || !data || data.outcome !== 'sent') {
+        var reply = data && data.reply ? stripUsageFooter(data.reply) : '';
+        if (!reply) {
           var reason = data && data.error ? '（' + data.error + '）' : '';
           setStatus('返事が取れなかった' + reason + '。もう一度送ってみてくれ。', true);
           metaEl.textContent = '往復 ' + seconds + ' 秒（失敗）';
           return;
         }
-        replyEl.textContent = stripUsageFooter(data.reply || '');
+        replyEl.textContent = reply;
         metaEl.textContent = '往復 ' + seconds + ' 秒';
         textEl.value = '';
-        setStatus('届いた。続けて喋れるぞ。');
+        setStatus(data.complete === false ? '届いた（続きがあるかもしれん）。' : '届いた。続けて喋れるぞ。');
       });
     }).catch(function () {
       setStatus('通信に失敗した。電波を確認してもう一度どうぞ。', true);

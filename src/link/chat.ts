@@ -386,7 +386,7 @@ export async function askOverLink(
       )
     let pending = nextRead()
     while (true) {
-      if (ackDone && tracker.complete()) return result('sent')
+      if (ackDone && (tracker.complete() || tracker.replySettled())) return result('sent')
       // Wake periodically so the quiet-period completion rule can fire even
       // when no further frames arrive.
       const settled = await Promise.race([
